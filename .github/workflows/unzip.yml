@@ -1,0 +1,21 @@
+name: unzip
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract
+        run: |
+          if [ -f video-extract-tool.zip ]; then
+            mkdir -p /tmp/x && unzip -o video-extract-tool.zip -d /tmp/x
+            if [ -f /tmp/x/app.py ]; then cp -a /tmp/x/. ./; else d=$(find /tmp/x -name app.py -printf '%h\n' | head -1); cp -a "$d"/. ./; fi
+            rm -f video-extract-tool.zip
+            rm -rf .github/workflows/unzip.yml
+            git config user.name github-actions
+            git config user.email github-actions@github.com
+            git add -A
+            git commit -m "extract source" && git push
+          fi
