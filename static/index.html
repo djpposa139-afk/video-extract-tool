@@ -1,0 +1,93 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>视频提取</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f5f7;color:#111}
+.wrap{max-width:640px;margin:0 auto;padding:28px 18px 48px}
+h1{font-size:34px;margin:12px 0 6px}.sub{font-size:17px;color:#666;margin-bottom:22px;line-height:1.5}
+.card{background:#fff;border-radius:18px;padding:18px;box-shadow:0 2px 14px rgba(0,0,0,.06)}
+textarea{width:100%;min-height:92px;font-size:19px;padding:14px;border:2px solid #ddd;border-radius:14px;resize:vertical}
+button{border:0;border-radius:14px;font-size:20px;font-weight:700;padding:16px;cursor:pointer;width:100%}
+.paste{background:#eef2ff;color:#2456d6;margin:12px 0}
+.go{background:#1677ff;color:#fff;font-size:24px;padding:19px}
+button:disabled{opacity:.55}
+#msg{font-size:18px;line-height:1.55;margin:16px 2px;min-height:28px}
+#result{display:none;margin-top:16px}
+#result img{width:100%;border-radius:14px;display:block}
+#title{font-size:21px;font-weight:700;line-height:1.45;margin:14px 0 4px}
+#meta{color:#666;font-size:16px;margin-bottom:14px}
+.dl{background:#07c160;color:#fff;font-size:23px;padding:18px}
+.row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:10px}
+.row button{background:#f0f0f2;color:#222;font-size:17px;padding:14px 4px}
+select{width:100%;font-size:18px;padding:13px;border:2px solid #ddd;border-radius:12px;margin-bottom:10px;background:#fff}
+.note{color:#888;font-size:15px;line-height:1.65;margin-top:20px}
+.upload{margin-top:22px}.upload label{display:block;text-align:center;background:#fff;border:2px dashed #bbb;border-radius:14px;padding:17px;font-size:18px;font-weight:700}
+input[type=file]{display:none}
+</style></head><body><div class="wrap">
+<h1>视频提取</h1><div class="sub">把视频链接粘贴进来，点「提取」，就能下载。</div>
+<div class="card">
+<textarea id="url" placeholder="粘贴视频链接到这里"></textarea>
+<button class="paste" id="paste">粘贴链接</button>
+<button class="go" id="go">提 取</button>
+<div id="msg"></div>
+<div id="result">
+<img id="cover" alt="">
+<div id="title"></div><div id="meta"></div>
+<select id="quality"></select>
+<button class="dl" data-kind="video">下载视频</button>
+<div class="row">
+<button data-kind="audio">提取音频</button>
+<button data-kind="cover">下载封面</button>
+<button data-kind="subtitle">下载字幕</button>
+</div></div>
+<div class="upload"><label>本地视频提取音频 / 封面<input type="file" id="file" accept="video/*"></label></div>
+</div>
+<div class="note">只提取自己拍摄、已获授权或公开许可的内容。不绕过付费、会员和登录限制。服务器不保存你的视频，处理完自动删除。</div>
+</div>
+<script>
+var $=function(id){return document.getElementById(id)},info=null;
+function msg(t){$("msg").textContent=t}
+$("paste").onclick=async function(){try{$("url").value=await navigator.clipboard.readText();msg("已粘贴，点提取就行")}catch(e){msg("浏览器不让自动粘贴，长按输入框手动粘贴")}};
+function fmtDur(s){if(!s)return"";s=Math.round(s);return Math.floor(s/60)+"分"+(s%60)+"秒"}
+$("go").onclick=async function(){
+ var url=$("url").value.trim();if(!url){msg("先粘贴视频链接");return}
+ $("go").disabled=true;$("result").style.display="none";msg("正在提取，请稍等…");
+ try{
+  var r=await fetch("/api/parse",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:url})});
+  var d=await r.json();if(!d.ok)throw new Error(d.error||"提取失败");
+  info=d;$("title").textContent=d.title;
+  $("meta").textContent=[d.uploader,fmtDur(d.duration)].filter(Boolean).join(" · ");
+  if(d.thumbnail){$("cover").src=d.thumbnail;$("cover").style.display="block"}else $("cover").style.display="none";
+  var q=$("quality");q.innerHTML="";
+  if(d.formats&&d.formats.length){d.formats.forEach(function(f){var o=document.createElement("option");o.value=f.height;o.textContent="清晰度 "+f.label;q.appendChild(o)})}
+  else{var o=document.createElement("option");o.value="";o.textContent="默认清晰度";q.appendChild(o)}
+  $("result").style.display="block";msg("提取好了，点下面绿色按钮下载");
+ }catch(e){msg(e.message)}finally{$("go").disabled=false}
+};
+document.querySelectorAll("[data-kind]").forEach(function(b){b.onclick=async function(){
+ var kind=b.dataset.kind;b.disabled=true;var old=b.textContent;b.textContent="处理中…";
+ try{
+  var r=await fetch("/api/download",{method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({url:$("url").value.trim(),kind:kind,height:$("quality").value,title:info?info.title:"video"})});
+  if(!r.ok){var d=await r.json();throw new Error(d.error||"下载失败")}
+  save(await r.blob(),r);msg("下载好了，去手机下载文件夹里找");
+ }catch(e){msg(e.message)}finally{b.disabled=false;b.textContent=old}
+}});
+$("file").onchange=async function(){
+ var f=this.files[0];if(!f)return;
+ for(var kind of["audio","cover"]){
+  msg(kind==="audio"?"正在提取音频…":"正在提取封面…");
+  var fd=new FormData();fd.append("file",f);fd.append("kind",kind);
+  var r=await fetch("/api/upload",{method:"POST",body:fd});
+  if(!r.ok){var d=await r.json();msg(d.error||"提取失败");return}
+  save(await r.blob(),r);
+ }
+ msg("音频和封面都下载好了");
+};
+function save(blob,r){
+ var name="video",cd=r.headers.get("Content-Disposition")||"",m=cd.match(/UTF-8''(.+)$/);
+ if(m)name=decodeURIComponent(m[1]);
+ var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();
+ setTimeout(function(){URL.revokeObjectURL(a.href)},4000);
+}
+</script></body></html>

@@ -1,0 +1,8 @@
+# 警告：与星枢AI同一workspace会共用750小时+5GB出流量，超了连带停。仅作备选。
+services:
+  - type: web
+    name: video-extract
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars: [{key: MAX_MB, value: "100"}]
