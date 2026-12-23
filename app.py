@@ -4,6 +4,7 @@ import ipaddress, json, os, re, shutil, socket, subprocess, sys, tempfile, threa
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, unquote
+import urllib.request
 
 ROOT = Path(__file__).parent
 PORT = int(os.environ.get("PORT", "8080"))
@@ -62,7 +63,58 @@ def ytdlp_base():
             "--retries", "2", "--no-check-certificates"] if False else \
            [YTDLP, "--no-playlist", "--no-warnings", "--socket-timeout", "20", "--retries", "2"]
 
+UA_MOBILE = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+
+def is_douyin(url):
+    h = (urlparse(url).hostname or "").lower()
+    return h.endswith("douyin.com") or h.endswith("iesdouyin.com")
+
+def _unescape(s):
+    return s.replace("\\u002F", "/").replace("\\/", "/").replace("\\u0026", "&")
+
+def douyin_info(url):
+    """抖音专用解析：yt-dlp 在服务器 IP 上常被要求登录，改读公开分享页。"""
+    req = urllib.request.Request(url, headers={"User-Agent": UA_MOBILE})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        final = resp.geturl()
+        page = resp.read(3_000_000).decode("utf-8", "ignore")
+    m = re.search(r'"play_addr":\{"uri":"[^"]+","url_list":\["([^"]+)"', page)
+    if not m:
+        # 分享页没给出播放地址时，退回用视频 ID 拼分享页再试一次
+        vid = re.search(r"/video/(\d+)", final)
+        if vid and "iesdouyin" not in final:
+            return douyin_info(f"https://www.iesdouyin.com/share/video/{vid.group(1)}/")
+        raise ValueError("抖音没给出视频地址，可能已删除或设为私密")
+    play = _unescape(m.group(1))
+    title_m = re.search(r'"desc":"((?:[^"\\]|\\.)*)"', page)
+    title = "抖音视频"
+    if title_m:
+        try: title = json.loads('"' + title_m.group(1) + '"').strip().split("\n")[0] or title
+        except Exception: pass
+    nick_m = re.search(r'"nickname":"((?:[^"\\]|\\.)*)"', page)
+    cover_m = re.search(r'"cover":\{"uri":"[^"]+","url_list":\["([^"]+)"', page)
+    durs = [int(x) for x in re.findall(r'"duration":(\d+)', page)]
+    duration = None
+    for d in durs:
+        if d > 10000: duration = d // 1000; break
+    if duration is None and durs: duration = durs[0]
+    return {"title": title, "thumbnail": _unescape(cover_m.group(1)) if cover_m else None,
+            "duration": duration,
+            "uploader": json.loads('"' + nick_m.group(1) + '"') if nick_m else None,
+            "formats": [{"height": 720, "label": "720p", "ext": "mp4"}],
+            "subtitles": [], "extractor": "DouyinShare", "_direct_url": play,
+            "_cover_url": _unescape(cover_m.group(1)) if cover_m else None}
+
 def parse_url(url):
+    if is_douyin(url):
+        try:
+            info = douyin_info(url)
+            return {k: v for k, v in info.items() if not k.startswith("_")}
+        except ValueError:
+            raise
+        except Exception:
+            pass  # 分享页解析失败再走 yt-dlp
     r = run(ytdlp_base() + ["-J", "--skip-download", url], timeout=90)
     if r.returncode != 0:
         raise ValueError(friendly_err(r.stderr))
@@ -93,9 +145,43 @@ def friendly_err(stderr):
     if "timed out" in s or "timeout" in s: return "源站太慢超时了，稍后再试"
     return "解析失败，链接可能失效或平台限制，请换个链接"
 
+def fetch_file(src, dst):
+    req = urllib.request.Request(src, headers={"User-Agent": UA_MOBILE})
+    total = 0
+    with urllib.request.urlopen(req, timeout=60) as resp, open(dst, "wb") as f:
+        while True:
+            chunk = resp.read(262144)
+            if not chunk: break
+            total += len(chunk)
+            if total > MAX_MB * 1024 * 1024:
+                raise ValueError(f"视频太大，上限 {MAX_MB}MB")
+            f.write(chunk)
+    if total == 0: raise ValueError("下载到的文件是空的，稍后再试")
+    return dst
+
 def download(url, kind, height):
     """返回 (临时目录, 文件路径)。调用方负责清理。"""
     tmp = Path(tempfile.mkdtemp(prefix="vextract-"))
+    if is_douyin(url) and kind in ("video", "audio", "cover"):
+        try:
+            info = douyin_info(url)
+            if kind == "cover":
+                if not info.get("_cover_url"): raise ValueError("这个视频没有封面")
+                return tmp, fetch_file(info["_cover_url"], tmp / "media.jpg")
+            src = fetch_file(info["_direct_url"], tmp / "media.mp4")
+            if kind == "video":
+                return tmp, src
+            dst = tmp / "media.mp3"
+            r = run([FFMPEG, "-y", "-i", str(src), "-vn", "-codec:a", "libmp3lame", "-q:a", "2", str(dst)], timeout=600)
+            if not dst.exists() or dst.stat().st_size == 0:
+                raise ValueError("提取音频失败，这个视频可能没有声音")
+            src.unlink(missing_ok=True)
+            return tmp, dst
+        except ValueError:
+            shutil.rmtree(tmp, ignore_errors=True); raise
+        except Exception:
+            shutil.rmtree(tmp, ignore_errors=True)
+            tmp = Path(tempfile.mkdtemp(prefix="vextract-"))  # 直链失败再走 yt-dlp
     out = str(tmp / "media.%(ext)s")
     common = ytdlp_base() + ["--max-filesize", f"{MAX_MB}M", "-o", out]
     if kind == "video":
