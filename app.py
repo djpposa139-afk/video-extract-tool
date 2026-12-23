@@ -24,9 +24,13 @@ def rate_ok(ip):
         lst.append(now); RATE[ip] = lst; return True
 
 def check_url(url):
-    """SSRF防护：只允许 http/https 公网地址"""
-    if not url or len(url) > 2048: raise ValueError("链接太长或为空")
-    p = urlparse(url.strip())
+    """SSRF防护：只允许 http/https 公网地址；自动从抖音等分享口令里抠出链接"""
+    if not url or len(url) > 5000: raise ValueError("链接太长或为空")
+    m = re.search(r'https?://[^\s<>"\'，。；：、）】》」』]+', url)
+    if not m: raise ValueError("没找到链接，把抖音分享口令整段粘贴进来就行")
+    url = m.group(0).rstrip('.,;:!?)]}\'"')
+    if len(url) > 2048: raise ValueError("链接太长或为空")
+    p = urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname:
         raise ValueError("只支持 http/https 视频链接")
     host = p.hostname.lower()
@@ -44,7 +48,7 @@ def check_url(url):
             continue
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
             raise ValueError("不允许内网或本机地址")
-    return url.strip()
+    return url
 
 def clean_name(name, fallback="video"):
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", (name or "").strip())[:80].strip(" .")
